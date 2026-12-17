@@ -1,0 +1,952 @@
+# Contract baseline for PRD v1.0, 2026-12-17.
+# Normative API contract; implementation and runtime tests follow in later stages.
+openapi: 3.1.0
+info:
+  title: 微信群活码服务 API
+  version: 1.0.0
+  description: |
+    微信群活码服务 MVP 接口契约，供 React 管理端、公开 H5 页面和外部 Agent 共用。
+    每个容器只拥有一张当前微信群二维码；固定入口 QR 编码 public_url，替换群码不改变 code 或 public_url。
+    本服务不验证微信群二维码是否有效，也不保证入群成功。
+    管理 API 必须提供 X-API-Key，公开 API 无需认证。
+    H5 页面路径 /g/{code}、管理页面 /admin、运行时 /docs 和 /openapi.json 不作为业务工具接口定义。
+    所有 JSON 字段统一使用 snake_case，时间使用 ISO 8601 UTC。
+    未实现部署；servers 为本地开发默认值。Agent 应使用其实际可访问的服务地址。
+externalDocs:
+  description: OpenAPI 3.1.0 规范
+  url: https://spec.openapis.org/oas/v3.1.0.html
+servers:
+  - url: http://localhost:8000
+    description: 本地开发服务（实际地址可配置）
+security:
+  - ManagementApiKey: []
+tags:
+  - name: containers
+    description: 受保护的容器管理操作
+  - name: images
+    description: 受保护的群二维码及固定入口二维码操作
+  - name: public
+    description: 供 H5 使用的无需认证的公开只读接口
+paths:
+  /api/v1/containers:
+    post:
+      tags: [containers]
+      operationId: create_container
+      summary: 创建活码容器
+      description: |
+        自动生成不可变的随机 UUID code，创建为 active 状态，允许尚未上传群码。
+        title 未提供时使用去除首尾空白后的 name。name 允许重复。
+        返回完整管理视图及固定访问地址。若请求超时，先查询容器状态，不盲目重试创建。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateContainerRequest'
+            examples:
+              minimal:
+                value:
+                  name: AI 机器人交流群
+              complete:
+                value:
+                  name: AI 机器人交流群
+                  title: 欢迎加入 AI 机器人交流群
+                  description: 欢迎机器人开发者交流
+      responses:
+        '201':
+          description: 创建成功
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+            Location:
+              description: 新创建的管理资源 URI（相对本站）
+              schema:
+                type: string
+                format: uri-reference
+              example: /api/v1/containers/1
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Container'
+              examples:
+                created:
+                  $ref: '#/components/examples/ContainerEmpty'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    get:
+      tags: [containers]
+      operationId: list_containers
+      summary: 查询容器分页列表
+      description: |
+        返回未删除容器（包含 active 与 disabled），按 created_at 倒序、相同时间按 id 倒序。
+        允许同名容器；Agent 不应仅凭名称猜测目标。页码超出范围时 items 为空，total 保持实际数量。
+      parameters:
+        - name: page
+          in: query
+          description: 页码，从 1 开始
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+          example: 1
+        - name: page_size
+          in: query
+          description: 每页数量
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+          example: 20
+      responses:
+        '200':
+          description: 查询成功
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContainerPage'
+              examples:
+                empty:
+                  value: {items: [], page: 1, page_size: 20, total: 0}
+                populated:
+                  $ref: '#/components/examples/ContainerPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/containers/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ContainerId'
+    get:
+      tags: [containers]
+      operationId: get_container
+      summary: 查询容器详情和固定入口
+      description: 根据内部整数 ID 查询未删除容器的完整管理视图，包括 public_url 和当前群码更新时间。
+      responses:
+        '200':
+          $ref: '#/components/responses/ContainerDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    patch:
+      tags: [containers]
+      operationId: update_container
+      summary: 编辑容器或启用/停用
+      description: |
+        仅支持部分修改 name、title、description、status；未提供的字段保持不变。
+        修改 name 不会联动覆盖 title。description 传空字符串可清空描述。
+        禁止修改 id、code、public_url、图片引用及时间字段；空请求对象或 null 不合法。
+        disabled 隐藏公开群码但保留当前图片；重新设为 active 后恢复展示。
+        仅实际发生修改时更新 updated_at，不改变 qr_updated_at。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateContainerRequest'
+            examples:
+              edit:
+                value: {title: 机器人开发者交流群, description: 欢迎加入交流}
+              disable:
+                value: {status: disabled}
+              enable:
+                value: {status: active}
+      responses:
+        '200':
+          $ref: '#/components/responses/ContainerDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      tags: [containers]
+      operationId: delete_container
+      summary: 删除活码容器（不可恢复）
+      description: |
+        需要操作者明确确认目标及删除意图；Agent 应先确认用户授权再调用。
+        删除后容器不再出现在管理列表中，详情、公开页面及群码文件均不可访问；code 永不重新分配。
+        保留数据库墓碑用于避免复用 code，移除当前文件引用，提交后清理图片。
+        已删除或不存在的 ID 返回 404；客户端收到超时后应先查询是否已经删除。
+      responses:
+        '204':
+          description: 删除成功，无响应体
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/containers/{id}/qr-image:
+    parameters:
+      - $ref: '#/components/parameters/ContainerId'
+    put:
+      tags: [images]
+      operationId: upload_qr_image
+      summary: 上传或替换当前微信群二维码
+      description: |
+        一次只上传一个 file，内容为用户授权的实际图片字节，而非文件路径或 URL。
+        支持 PNG、JPEG、WEBP；文件大小 1 至 5242880 字节（5 MiB），宽高均不超过 4096 像素。
+        服务端按内容检测文件类型并完整解码；不裁剪、不强制压缩，也不检测微信二维码的实际入群有效性。
+        支持启用和停用容器上传。成功后更新 qr_updated_at、updated_at、当前文件版本，
+        每次成功提交都产生新的图片版本，固定 code/public_url 不变。
+        同一容器并发写入必须保持当前引用和实际文件一致；先保存新图再提交引用，提交后清理旧图。
+        如保存或提交失败，旧图片保持可用。客户端在请求超时后查询当前资源，避免盲目重传。
+      requestBody:
+        required: true
+        description: multipart/form-data；只允许一个名为 file 的文件部分
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/UploadImageRequest'
+            encoding:
+              file:
+                contentType: image/png, image/jpeg, image/webp, application/octet-stream
+      responses:
+        '200':
+          description: 上传成功，返回已更新的完整管理视图
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Container'
+              examples:
+                uploaded:
+                  $ref: '#/components/examples/ContainerWithImage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/ImageTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UploadValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    get:
+      tags: [images]
+      operationId: get_current_qr_image
+      summary: 读取当前微信群二维码原图（管理端）
+      description: |
+        管理端专用图片读取接口，停用容器也允许读取其当前图片。
+        需携带 API Key，不允许读取历史图片。未上传图片、容器不存在或已删除时返回 404。
+        React 使用带请求头的 blob 请求读取，不将 API Key 附加到图片 URL。
+      responses:
+        '200':
+          $ref: '#/components/responses/GroupImage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/ManagementImageNotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/containers/{id}/entry-qr:
+    parameters:
+      - $ref: '#/components/parameters/ContainerId'
+    get:
+      tags: [images]
+      operationId: get_entry_qr
+      summary: 获取固定入口二维码 PNG
+      description: |
+        将服务端配置的 PUBLIC_BASE_URL 与 /g/{code} 拼接所得的 public_url 编码成二维码 PNG。
+        未上传微信群群码或容器处于 disabled 状态时仍可生成入口二维码。
+        不受当前群码内容影响。Agent 可将文件保存后交付给用户。
+      responses:
+        '200':
+          description: 固定入口二维码 PNG 文件
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+            Content-Disposition:
+              description: 下载提示，使用安全的 ASCII 文件名 entry-qr-{code}.png
+              schema:
+                type: string
+              example: 'attachment; filename="entry-qr-c2c58e79-50c8-48a2-936c-d891238c8f54.png"'
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/public/containers/{code}:
+    parameters:
+      - $ref: '#/components/parameters/PublicCode'
+    get:
+      tags: [public]
+      operationId: get_public_container
+      security: []
+      summary: 获取容器公开展示信息
+      description: |
+        H5 页面使用，无需认证。active 有图片为 available，active 无图片为 empty，disabled 为 disabled。
+        disabled 和 empty 的 qr_image_url 均为 null；不存在、已删除或非法 code 返回 404。
+        不返回内部 ID、后台名称、文件路径、API Key 等信息。available 仅代表有当前图片，不代表微信二维码仍有效。
+      responses:
+        '200':
+          description: 公开展示数据
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublicContainer'
+              examples:
+                available:
+                  $ref: '#/components/examples/PublicAvailable'
+                empty:
+                  $ref: '#/components/examples/PublicEmpty'
+                disabled:
+                  $ref: '#/components/examples/PublicDisabled'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/public/containers/{code}/qr-image/{version}:
+    parameters:
+      - $ref: '#/components/parameters/PublicCode'
+      - $ref: '#/components/parameters/ImageVersion'
+    get:
+      tags: [public]
+      operationId: get_public_qr_image
+      security: []
+      summary: 获取当前可公开展示的微信群二维码原图
+      description: |
+        只在容器存在、未删除、处于 active 且 version 与当前图片完全匹配时返回图片。
+        其他情况（包括停用、无群码、旧版本、非法 code 或 version）统一返回 NOT_FOUND。
+        不允许访问 uploads 中任意文件，不能直接暴露本地文件路径；每次响应禁止缓存。
+        当前记录存在但文件意外丢失或无法读取时返回 500，提醒 H5 显示加载失败。
+      responses:
+        '200':
+          $ref: '#/components/responses/GroupImage'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+components:
+  securitySchemes:
+    ManagementApiKey:
+      type: apiKey
+      in: header
+      name: X-API-Key
+      description: |
+        单一服务端配置密钥，适用于所有管理 API，包括读操作。必须通过请求头传递。
+        不需要用户账号或 JWT；密钥不得出现在 URL、前端构建产物、公开响应或日志中。
+  parameters:
+    ContainerId:
+      name: id
+      in: path
+      required: true
+      description: 容器内部整数主键，请通过管理 API 查询获得；不是公开 code。
+      schema:
+        $ref: '#/components/schemas/ContainerId'
+      example: 1
+    PublicCode:
+      name: code
+      in: path
+      required: true
+      description: 公开不可变 UUID v4 标识；路径格式无效或记录不存在统一返回 404。
+      schema:
+        $ref: '#/components/schemas/PublicCode'
+      example: c2c58e79-50c8-48a2-936c-d891238c8f54
+    ImageVersion:
+      name: version
+      in: path
+      required: true
+      description: 当前图片随机版本标识，应从公开响应的 qr_image_url 获取，不自行构造。
+      schema:
+        $ref: '#/components/schemas/ImageVersion'
+      example: a8f13c0e7e7c4bd19460fe200be29438
+  headers:
+    NoStore:
+      required: true
+      description: 禁止缓存，避免 H5 展示旧二维码或保留已停用、删除的公开群码响应（不影响用户自行保存的副本）。
+      schema:
+        type: string
+        const: no-store
+      example: no-store
+  schemas:
+    ContainerId:
+      type: integer
+      format: int64
+      minimum: 1
+      maximum: 9007199254740991
+      description: 正整数，限制在 JavaScript 安全整数范围内。
+    PublicCode:
+      type: string
+      format: uuid
+      pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+      description: 服务端生成的小写 UUID v4；创建后不可修改，删除后不复用。
+    ImageVersion:
+      type: string
+      pattern: '^[0-9a-f]{32}$'
+      description: 每次成功上传分配 32 位小写十六进制随机标识。
+    InputName:
+      type: string
+      pattern: '^\s*\S(?:[\s\S]{0,98}\S)?\s*$'
+      description: 先去除首尾空白，再验证 1 至 100 字符；不允许全空白，允许重名。
+    InputTitle:
+      type: string
+      pattern: '^\s*\S(?:[\s\S]{0,98}\S)?\s*$'
+      description: 展示标题，去除首尾空白后为 1 至 100 字符。
+    Name:
+      type: string
+      minLength: 1
+      maxLength: 100
+      pattern: '^\S(?:[\s\S]{0,98}\S)?$'
+      description: 已完成首尾空白规范化的后台容器名称。
+    Title:
+      type: string
+      minLength: 1
+      maxLength: 100
+      pattern: '^\S(?:[\s\S]{0,98}\S)?$'
+      description: 已完成首尾空白规范化的展示标题。
+    Description:
+      type: string
+      maxLength: 500
+      description: 纯文本简介，可为空字符串；最多 500 字符。
+    Status:
+      type: string
+      enum: [active, disabled]
+      description: active 启用；disabled 停用。
+    DateTime:
+      type: string
+      format: date-time
+      pattern: 'Z$'
+      description: ISO 8601 UTC 时间，统一使用 Z 后缀；不限制小数秒精度。
+    NullableDateTime:
+      anyOf:
+        - $ref: '#/components/schemas/DateTime'
+        - type: 'null'
+    RelativeUrl:
+      type: string
+      format: uri-reference
+      pattern: '^/api/v1/'
+      description: 相对于当前应用 origin 的 API 地址，不包含密钥。
+    CreateContainerRequest:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name:
+          $ref: '#/components/schemas/InputName'
+        title:
+          $ref: '#/components/schemas/InputTitle'
+          description: 省略时使用规范化后的 name，不接受 null。
+        description:
+          $ref: '#/components/schemas/Description'
+          default: ''
+    UpdateContainerRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name:
+          $ref: '#/components/schemas/InputName'
+        title:
+          $ref: '#/components/schemas/InputTitle'
+        description:
+          $ref: '#/components/schemas/Description'
+        status:
+          $ref: '#/components/schemas/Status'
+      description: 至少一个允许的字段；未提供的字段保持不变；所有值禁止为 null。
+    UploadImageRequest:
+      type: object
+      additionalProperties: false
+      required: [file]
+      properties:
+        file:
+          type: string
+          format: binary
+          description: |
+            一个本地文件的实际二进制数据，不接受 Base64、路径、URL 或多个文件。
+            后端运行时限制 5 MiB（5242880 字节）、非空、支持的解码格式和最大尺寸 4096×4096。
+            format: binary 是供常见 OpenAPI 文件上传客户端及 Swagger UI 识别的兼容性标注。
+    Container:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - code
+        - name
+        - title
+        - description
+        - status
+        - has_qr_image
+        - qr_updated_at
+        - current_qr_image_url
+        - public_url
+        - entry_qr_url
+        - created_at
+        - updated_at
+      properties:
+        id:
+          $ref: '#/components/schemas/ContainerId'
+        code:
+          $ref: '#/components/schemas/PublicCode'
+        name:
+          $ref: '#/components/schemas/Name'
+        title:
+          $ref: '#/components/schemas/Title'
+        description:
+          $ref: '#/components/schemas/Description'
+        status:
+          $ref: '#/components/schemas/Status'
+        has_qr_image:
+          type: boolean
+          description: 当前容器存在已提交的群码引用；不是微信有效性判断。
+        qr_updated_at:
+          $ref: '#/components/schemas/NullableDateTime'
+        current_qr_image_url:
+          anyOf:
+            - $ref: '#/components/schemas/RelativeUrl'
+              pattern: '^/api/v1/containers/[0-9]+/qr-image$'
+            - type: 'null'
+          description: 管理端读取当前群码的地址，需携带 API Key；无群码时为 null。
+        public_url:
+          type: string
+          format: uri
+          pattern: '^https?://'
+          description: 由可信 PUBLIC_BASE_URL 配置及 code 生成的绝对 H5 链接，容器变更不改变此 URL。
+        entry_qr_url:
+          $ref: '#/components/schemas/RelativeUrl'
+          pattern: '^/api/v1/containers/[0-9]+/entry-qr$'
+          description: 管理 API 的固定入口 PNG 地址，需携带 API Key。
+        created_at:
+          $ref: '#/components/schemas/DateTime'
+        updated_at:
+          $ref: '#/components/schemas/DateTime'
+      allOf:
+        - if:
+            properties:
+              has_qr_image: {const: true}
+          then:
+            properties:
+              qr_updated_at:
+                $ref: '#/components/schemas/DateTime'
+              current_qr_image_url:
+                type: string
+          else:
+            properties:
+              qr_updated_at: {type: 'null'}
+              current_qr_image_url: {type: 'null'}
+    ContainerPage:
+      type: object
+      additionalProperties: false
+      required: [items, page, page_size, total]
+      properties:
+        items:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/Container'
+        page:
+          type: integer
+          minimum: 1
+        page_size:
+          type: integer
+          minimum: 1
+          maximum: 100
+        total:
+          type: integer
+          minimum: 0
+          description: 全部未删除容器数，包括停用容器。
+    PublicContainer:
+      type: object
+      additionalProperties: false
+      required: [code, title, description, status, display_state, qr_image_url, qr_updated_at]
+      properties:
+        code:
+          $ref: '#/components/schemas/PublicCode'
+        title:
+          $ref: '#/components/schemas/Title'
+        description:
+          $ref: '#/components/schemas/Description'
+        status:
+          $ref: '#/components/schemas/Status'
+        display_state:
+          type: string
+          enum: [available, empty, disabled]
+          description: H5 渲染状态，不代表入群有效性。
+        qr_image_url:
+          anyOf:
+            - $ref: '#/components/schemas/RelativeUrl'
+              pattern: '^/api/v1/public/containers/[0-9a-f-]+/qr-image/[0-9a-f]{32}$'
+            - type: 'null'
+          description: 仅 available 时返回当前版本图片地址。
+        qr_updated_at:
+          $ref: '#/components/schemas/NullableDateTime'
+      oneOf:
+        - properties:
+            status: {const: active}
+            display_state: {const: available}
+            qr_image_url: {type: string}
+            qr_updated_at:
+              $ref: '#/components/schemas/DateTime'
+        - properties:
+            status: {const: active}
+            display_state: {const: empty}
+            qr_image_url: {type: 'null'}
+            qr_updated_at: {type: 'null'}
+        - properties:
+            status: {const: disabled}
+            display_state: {const: disabled}
+            qr_image_url: {type: 'null'}
+            qr_updated_at: {type: 'null'}
+    FieldError:
+      type: object
+      additionalProperties: false
+      required: [field, message]
+      properties:
+        field:
+          type: string
+          description: 参数位置，如 body.name、query.page、path.id、body.file。
+        message:
+          type: string
+          minLength: 1
+    ErrorCode:
+      type: string
+      enum:
+        - UNAUTHORIZED
+        - NOT_FOUND
+        - QR_IMAGE_NOT_FOUND
+        - VALIDATION_ERROR
+        - IMAGE_TOO_LARGE
+        - UNSUPPORTED_MEDIA_TYPE
+        - INVALID_IMAGE
+        - IMAGE_DIMENSIONS_EXCEEDED
+        - STORAGE_ERROR
+        - INTERNAL_ERROR
+    ErrorResponse:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code, message]
+          properties:
+            code:
+              $ref: '#/components/schemas/ErrorCode'
+            message:
+              type: string
+              minLength: 1
+            fields:
+              type: array
+              description: 可选字段级错误明细，不能包含 API Key、图片字节或内部路径。
+              items:
+                $ref: '#/components/schemas/FieldError'
+  responses:
+    ContainerDetail:
+      description: 返回完整的容器管理视图
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Container'
+          examples:
+            with_image:
+              $ref: '#/components/examples/ContainerWithImage'
+            empty:
+              $ref: '#/components/examples/ContainerEmpty'
+    GroupImage:
+      description: 当前群二维码原图，Content-Type 对应经后端验证的真实文件类型
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+        X-Content-Type-Options:
+          required: true
+          schema:
+            type: string
+            const: nosniff
+          example: nosniff
+      content:
+        image/png:
+          schema: {type: string, format: binary}
+        image/jpeg:
+          schema: {type: string, format: binary}
+        image/webp:
+          schema: {type: string, format: binary}
+    Unauthorized:
+      description: 缺少或提供无效 X-API-Key；不泄露密钥或资源是否存在。
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+        WWW-Authenticate:
+          description: 管理 API Key 认证提示
+          schema:
+            type: string
+          example: 'ApiKey realm="management"'
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/ErrorResponse'
+              - properties:
+                  error:
+                    properties:
+                      code:
+                        enum: [UNAUTHORIZED]
+          example:
+            error:
+              code: UNAUTHORIZED
+              message: 管理 API Key 缺失或无效
+    NotFound:
+      description: 资源不存在、已删除，或公开图片因状态/版本不匹配而不可访问。
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/ErrorResponse'
+              - properties:
+                  error:
+                    properties:
+                      code:
+                        enum: [NOT_FOUND]
+          example:
+            error:
+              code: NOT_FOUND
+              message: 资源不存在或不可访问
+    ManagementImageNotFound:
+      description: 管理容器不存在、已删除或未上传群二维码。
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/ErrorResponse'
+              - properties:
+                  error:
+                    properties:
+                      code:
+                        enum: [NOT_FOUND, QR_IMAGE_NOT_FOUND]
+          examples:
+            container_missing:
+              value: {error: {code: NOT_FOUND, message: 容器不存在}}
+            no_image:
+              value: {error: {code: QR_IMAGE_NOT_FOUND, message: 尚未上传微信群二维码}}
+    ValidationError:
+      description: 请求参数、请求体或状态不符合契约（包括非法字段、JSON 无法解析）。
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/ErrorResponse'
+              - properties:
+                  error:
+                    properties:
+                      code:
+                        enum: [VALIDATION_ERROR]
+          example:
+            error:
+              code: VALIDATION_ERROR
+              message: 请求参数校验失败
+              fields:
+                - field: body.name
+                  message: 容器名称不能为空
+    ImageTooLarge:
+      description: 文件字节数超过 5242880（5 MiB），不包含 multipart 边界及元数据。
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/ErrorResponse'
+              - properties:
+                  error:
+                    properties:
+                      code:
+                        enum: [IMAGE_TOO_LARGE]
+          example:
+            error:
+              code: IMAGE_TOO_LARGE
+              message: 图片大小不能超过 5 MiB
+    UnsupportedMediaType:
+      description: 请求非 multipart/form-data，或实际文件格式不属于 PNG、JPEG、WEBP。
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/ErrorResponse'
+              - properties:
+                  error:
+                    properties:
+                      code:
+                        enum: [UNSUPPORTED_MEDIA_TYPE]
+          example:
+            error:
+              code: UNSUPPORTED_MEDIA_TYPE
+              message: 仅支持 PNG、JPEG 和 WEBP 格式的图片
+    UploadValidationError:
+      description: 缺少文件、重复文件部分、文件为空、图像无法完整解码、宽高超限或路径参数无效。
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/ErrorResponse'
+              - properties:
+                  error:
+                    properties:
+                      code:
+                        enum: [VALIDATION_ERROR, INVALID_IMAGE, IMAGE_DIMENSIONS_EXCEEDED]
+          examples:
+            missing_file:
+              value:
+                error:
+                  code: VALIDATION_ERROR
+                  message: 请求参数校验失败
+                  fields:
+                    - field: body.file
+                      message: 请选择一个图片文件
+            invalid_image:
+              value: {error: {code: INVALID_IMAGE, message: 图片为空或无法完整解码}}
+            dimensions:
+              value:
+                error:
+                  code: IMAGE_DIMENSIONS_EXCEEDED
+                  message: 图片宽高均不得超过 4096 像素
+    InternalError:
+      description: 数据库、文件存储或其他服务错误；不返回堆栈、密钥、磁盘路径等内部信息。
+      headers:
+        Cache-Control:
+          $ref: '#/components/headers/NoStore'
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/ErrorResponse'
+              - properties:
+                  error:
+                    properties:
+                      code:
+                        enum: [STORAGE_ERROR, INTERNAL_ERROR]
+          examples:
+            storage:
+              value: {error: {code: STORAGE_ERROR, message: 数据或图片存储操作失败，请稍后重试}}
+            unexpected:
+              value: {error: {code: INTERNAL_ERROR, message: 服务暂时不可用，请稍后重试}}
+  examples:
+    ContainerEmpty:
+      summary: 已创建但未上传群二维码的启用容器
+      value:
+        id: 1
+        code: c2c58e79-50c8-48a2-936c-d891238c8f54
+        name: AI 机器人交流群
+        title: AI 机器人交流群
+        description: 欢迎机器人开发者交流
+        status: active
+        has_qr_image: false
+        qr_updated_at: null
+        current_qr_image_url: null
+        public_url: http://localhost:8000/g/c2c58e79-50c8-48a2-936c-d891238c8f54
+        entry_qr_url: /api/v1/containers/1/entry-qr
+        created_at: '2026-12-17T08:00:00Z'
+        updated_at: '2026-12-17T08:00:00Z'
+    ContainerWithImage:
+      summary: 已上传当前群二维码的容器
+      value: &containerWithImage
+        id: 1
+        code: c2c58e79-50c8-48a2-936c-d891238c8f54
+        name: AI 机器人交流群
+        title: AI 机器人交流群
+        description: 欢迎机器人开发者交流
+        status: active
+        has_qr_image: true
+        qr_updated_at: '2026-12-17T08:05:00Z'
+        current_qr_image_url: /api/v1/containers/1/qr-image
+        public_url: http://localhost:8000/g/c2c58e79-50c8-48a2-936c-d891238c8f54
+        entry_qr_url: /api/v1/containers/1/entry-qr
+        created_at: '2026-12-17T08:00:00Z'
+        updated_at: '2026-12-17T08:05:00Z'
+    ContainerPage:
+      summary: 分页查询示例
+      value:
+        items:
+          - *containerWithImage
+        page: 1
+        page_size: 20
+        total: 1
+    PublicAvailable:
+      summary: 启用且已上传图片
+      value:
+        code: c2c58e79-50c8-48a2-936c-d891238c8f54
+        title: AI 机器人交流群
+        description: 欢迎机器人开发者交流
+        status: active
+        display_state: available
+        qr_image_url: /api/v1/public/containers/c2c58e79-50c8-48a2-936c-d891238c8f54/qr-image/a8f13c0e7e7c4bd19460fe200be29438
+        qr_updated_at: '2026-12-17T08:05:00Z'
+    PublicEmpty:
+      summary: 启用但未上传图片
+      value:
+        code: c2c58e79-50c8-48a2-936c-d891238c8f54
+        title: AI 机器人交流群
+        description: 欢迎机器人开发者交流
+        status: active
+        display_state: empty
+        qr_image_url: null
+        qr_updated_at: null
+    PublicDisabled:
+      summary: 容器停用
+      value:
+        code: c2c58e79-50c8-48a2-936c-d891238c8f54
+        title: AI 机器人交流群
+        description: 欢迎机器人开发者交流
+        status: disabled
+        display_state: disabled
+        qr_image_url: null
+        qr_updated_at: null
