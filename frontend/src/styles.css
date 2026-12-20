@@ -166,7 +166,7 @@ h1, h2, p { margin: 0; }
 .status-label.paused { background: #edf0f4; color: #536176; }
 .uploaded { color: #216042; }
 .record-group { display: grid; gap: 4px; }
-.record-group a { width: fit-content; font-weight: 600; text-underline-offset: 2px; }
+.record-group .record-upload { width: fit-content; height: auto; padding: 0; font-size: inherit; font-weight: 600; }
 .record-date { color: var(--muted); font-variant-numeric: tabular-nums; }
 .row-actions { display: flex; gap: 0; white-space: nowrap; }
 .row-actions .ant-btn { width: 36px; color: #435775; }

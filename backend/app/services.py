@@ -10,6 +10,7 @@ from PIL import Image, UnidentifiedImageError
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from .config import FRONTEND_PREFIX
 from .errors import ApiError, not_found, storage_error
 from .models import Container
 from .schemas import ContainerPage, ContainerView, CreateContainer, PublicContainer
@@ -30,7 +31,7 @@ def now():
 
 
 def public_url(container: Container, base_url: str):
-    return f"{base_url}/g/{container.code}"
+    return f"{base_url}{FRONTEND_PREFIX}/g/{container.code}"
 
 
 def admin_view(container: Container, base_url: str):

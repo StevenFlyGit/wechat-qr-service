@@ -11,7 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException
 
-from .config import ROOT, Settings
+from .config import FRONTEND_PREFIX, ROOT, Settings
 from .db import initialize, session
 from .errors import ApiError, NO_STORE, invalid_request, not_found, storage_error
 from .routes import admin, public, validation_fields
@@ -32,7 +32,12 @@ def create_app(settings: Settings | None = None):
         finally:
             app.state.engine.dispose()
 
-    app = FastAPI(lifespan=lifespan, redoc_url=None)
+    app = FastAPI(
+        lifespan=lifespan,
+        docs_url=f"{FRONTEND_PREFIX}/docs",
+        swagger_ui_oauth2_redirect_url=f"{FRONTEND_PREFIX}/docs/oauth2-redirect",
+        redoc_url=None,
+    )
     app.openapi_schema = yaml.safe_load((ROOT / "api" / "openapi.yaml").read_text(encoding="utf-8"))
     app.openapi_schema["servers"] = [
         {"url": "/", "description": "当前服务地址"},
@@ -72,7 +77,7 @@ def create_app(settings: Settings | None = None):
         logger.error("存储操作失败，原因类型 %s", type(exc).__name__)
         return storage_error().response()
 
-    app.mount("/assets", StaticFiles(directory=DIST / "assets", check_dir=False), name="assets")
+    app.mount(f"{FRONTEND_PREFIX}/assets", StaticFiles(directory=DIST / "assets", check_dir=False), name="assets")
 
     def page(status_code=200):
         if not (DIST / "index.html").is_file():
@@ -80,15 +85,34 @@ def create_app(settings: Settings | None = None):
         return FileResponse(DIST / "index.html", media_type="text/html", status_code=status_code, headers=NO_STORE)
 
     @app.get("/", include_in_schema=False)
+    @app.get(FRONTEND_PREFIX, include_in_schema=False)
+    @app.get(f"{FRONTEND_PREFIX}/", include_in_schema=False)
     def home():
-        return RedirectResponse("/admin")
+        return RedirectResponse(f"{FRONTEND_PREFIX}/admin")
 
-    @app.get("/admin", include_in_schema=False)
-    @app.get("/admin/containers/{id}", include_in_schema=False)
+    @app.get(f"{FRONTEND_PREFIX}/admin", include_in_schema=False)
+    @app.get(f"{FRONTEND_PREFIX}/admin/containers/{{id}}", include_in_schema=False)
     def management_page():
         return page()
 
+    @app.get("/admin", include_in_schema=False)
+    def legacy_management_page():
+        return RedirectResponse(f"{FRONTEND_PREFIX}/admin")
+
+    @app.get("/admin/containers/{id}", include_in_schema=False)
+    def legacy_container_page(id: int):
+        return RedirectResponse(f"{FRONTEND_PREFIX}/admin/containers/{id}")
+
+    @app.get("/docs", include_in_schema=False)
+    def legacy_docs():
+        return RedirectResponse(f"{FRONTEND_PREFIX}/docs")
+
     @app.get("/g/{code}", include_in_schema=False)
+    def legacy_group_page(code: str, db: Session = Depends(session)):
+        by_code(db, code)
+        return RedirectResponse(f"{FRONTEND_PREFIX}/g/{code}")
+
+    @app.get(f"{FRONTEND_PREFIX}/g/{{code}}", include_in_schema=False)
     def group_page(code: str, db: Session = Depends(session)):
         try:
             by_code(db, code)

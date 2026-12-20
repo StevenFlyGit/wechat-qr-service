@@ -81,7 +81,7 @@ function AdminLayout() {
         <nav aria-label="主导航">
           <NavLink className="nav-link" to="/admin"><QrcodeOutlined />活码管理</NavLink>
         </nav>
-        <a className="nav-link api-doc-link" href="/docs" target="_blank" rel="noreferrer">
+        <a className="nav-link api-doc-link" href={`${import.meta.env.BASE_URL}docs`} target="_blank" rel="noreferrer">
           <ApiOutlined />API 文档
         </a>
       </aside>

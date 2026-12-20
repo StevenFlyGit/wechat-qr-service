@@ -145,7 +145,7 @@ flowchart TD
 
 ### 4.4 固定入口规则
 
-- 公开链接统一为 `{PUBLIC_BASE_URL}/g/{code}`。
+- 公开链接统一为 `{PUBLIC_BASE_URL}/qrcode/g/{code}`。
 - PUBLIC_BASE_URL 为独立配置项，本地默认 `http://localhost:8000`；不要根据任意请求 Host 头生成对外链接。
 - 入口二维码只编码该 URL，PNG 下载文件必须可以被常用扫码工具正确解码。
 - 更改 name、title、description、status 或当前图片时，code 及入口 URL 均保持不变。
@@ -155,7 +155,7 @@ flowchart TD
 
 前端采用 React，管理端优先考虑桌面操作，同时允许在移动浏览器中完成主要操作；H5 以移动微信浏览器为主要使用场景。
 
-### 5.1 容器管理列表页 — /admin
+### 5.1 容器管理列表页 — /qrcode/admin
 
 **功能：**
 
@@ -166,7 +166,7 @@ flowchart TD
 - 提供加载中、空列表、失败及操作结果反馈；禁止重复提交进行中的请求。
 - 容器列表按创建时间倒序（时间相同时按 ID 倒序）；默认每页 20 条，支持翻页，不开发复杂筛选或统计。
 
-### 5.2 容器详情页 — /admin/containers/:id
+### 5.2 容器详情页 — /qrcode/admin/containers/:id
 
 页面分为三个区域：
 
@@ -182,7 +182,7 @@ flowchart TD
 - 容器不存在时提供返回列表入口。
 - 未授权调用时向管理者说明需要配置管理 API Key，不展示受保护数据。
 
-### 5.3 公开展示页 — /g/:code
+### 5.3 公开展示页 — /qrcode/g/:code
 
 正常状态页面只包含：
 
@@ -241,7 +241,7 @@ flowchart TD
 
 | 方法 | 路径 | 操作 ID/用途 |
 | --- | --- | --- |
-| GET | /g/{code} | H5 页面路由（非管理 API） |
+| GET | /qrcode/g/{code} | H5 页面路由（非管理 API） |
 | GET | /api/v1/public/containers/{code} | get_public_container：获取公开展示数据 |
 | GET | /api/v1/public/containers/{code}/qr-image/{version} | get_public_qr_image：读取当前公开图片 |
 
@@ -286,7 +286,7 @@ empty 或 disabled 时 qr_image_url 为 null。disabled 时 qr_updated_at 可返
 ### 7.4 OpenAPI 与 Agent
 
 - 提供 OpenAPI 3.1 接口契约文件 `api/openapi.yaml`。
-- 运行时提供 `/openapi.json` 与 `/docs`，便于 Agent 获取机器可读接口定义、开发者调试。
+- 运行时提供 `/openapi.json` 与 `/qrcode/docs`，便于 Agent 获取机器可读接口定义、开发者调试。
 - 为全部业务接口提供稳定 operationId、明确中文或英文描述、必要参数、响应结构与真实可调用示例。
 - 将 API Key 定义为请求头安全方案；公开接口显式声明不需要 API Key。
 - Agent 需具备 HTTP 请求能力和对用户授权图片文件的读取/上传能力；仅导入 OpenAPI 不代表工具自动获得文件访问或执行权限。
@@ -355,7 +355,7 @@ flowchart TD
 
 - 开发模式：Vite 前端开发服务代理到 FastAPI 后端，支持接口联调。
 - 完整应用模式：React 预先构建静态资源，由同一个 FastAPI 服务提供管理页面、H5、静态资源和 API。直接访问页面深层路由时也应正常工作，API 404 不应被 SPA fallback 吞掉。
-- 本地默认访问示例：`http://localhost:8000/admin`、`http://localhost:8000/docs`。
+- 本地默认访问示例：`http://localhost:8000/qrcode/admin`、`http://localhost:8000/qrcode/docs`。
 - README 记录 Python/Node 依赖安装、配置环境变量、前端构建、初始化数据、启动服务及测试命令。
 - 一次启动 Python Web 服务即可运行已构建的完整应用，无须另外运行 Node.js 前端服务。
 - 本期提供本地运行说明，不提供 Docker Compose、云平台部署或外网域名配置的交付要求。
@@ -429,7 +429,7 @@ data/
 | AC-14 | 无效 API Key 调用管理接口 | 拒绝读写；合法密钥可调用；公开页面不需要密钥 |
 | AC-15 | 使用外部 HTTP 客户端/Agent 模拟完整操作 | 无需打开 UI 完成创建、查询、上传、更新、下载入口、删除 |
 | AC-16 | 停止并重新启动服务 | 容器、图片、固定 code 和 URL（配置不变时）保持一致 |
-| AC-17 | 打开 /docs 与 /openapi.json | 接口、operationId、鉴权、上传参数与实际服务一致 |
+| AC-17 | 打开 /qrcode/docs 与 /openapi.json | 接口、operationId、鉴权、上传参数与实际服务一致 |
 | AC-18 | 构建 React 后只启动 FastAPI | 管理端、H5、深层路由、API 均可访问 |
 | AC-19 | 在移动端视口访问展示页 | 正常呈现各状态，二维码清晰，无横向溢出 |
 | AC-20 | 通过公开 API 或文件 URL访问任意旧图、停用图、内部路径 | 不暴露不应公开的图片及文件 |

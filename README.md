@@ -25,11 +25,11 @@ Pop-Location
 
 | 地址 | 用途 |
 | --- | --- |
-| [localhost:8000/admin](http://localhost:8000/admin) | 校验管理 API Key，创建容器，上传群码 |
-| [localhost:8000/docs](http://localhost:8000/docs) | Swagger UI，加载界面资源需要能访问 CDN |
+| [localhost:8000/qrcode/admin](http://localhost:8000/qrcode/admin) | 校验管理 API Key，创建容器，上传群码 |
+| [localhost:8000/qrcode/docs](http://localhost:8000/qrcode/docs) | Swagger UI，加载界面资源需要能访问 CDN |
 | [localhost:8000/openapi.json](http://localhost:8000/openapi.json) | 运行时 OpenAPI 契约，首选服务地址为当前访问源 |
 
-在列表中找到容器，点击「上传群二维码」。选择从微信保存的群二维码图片，预览后点击「确认上传」。以后可在同一位置点击「替换群二维码」。分发时复制固定链接或下载详情中的入口 PNG，访客打开 H5 后可查看当前群二维码。
+在列表中找到容器，点击「上传群二维码」。选择从微信保存的群二维码图片，预览后点击「确认上传」。以后可在同一位置点击「替换群二维码」。分发时复制固定链接或下载详情中的入口 PNG，访客打开 H5 后可查看当前群二维码。已分发的 `/g/{code}` 链接会跳转到 `/qrcode/g/{code}`。
 
 管理 API Key 校验通过后保存在标签页的会话存储中，刷新可继续使用。点击右上角「清除 API Key」，即可移除当前标签页保存的密钥并退出管理。
 
@@ -43,7 +43,7 @@ Pop-Location
 
 ## 开发和测试
 
-后端继续使用上述启动命令。前端热更新在另一终端的 `frontend` 目录运行 `npm run dev`，访问 Vite 输出的地址。Vite 将相对 API 路径代理到本地 8000 端口。完整运行时由 FastAPI 提供 `frontend/dist`。
+后端继续使用上述启动命令。前端热更新在另一终端的 `frontend` 目录运行 `npm run dev`，从 Vite 输出的 `/qrcode/` 入口进入管理页。Vite 将 `/api/` 请求代理到本地 8000 端口。完整运行时由 FastAPI 提供 `frontend/dist`。
 
 ```powershell
 .\venv\Scripts\python.exe -m pip install -r backend/requirements-dev.txt

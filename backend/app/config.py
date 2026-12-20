@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parents[2]
+FRONTEND_PREFIX = "/qrcode"
 
 
 @dataclass(frozen=True)

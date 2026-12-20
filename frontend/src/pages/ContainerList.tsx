@@ -8,6 +8,7 @@ import { Link } from 'react-router'
 import { useAdmin } from '../admin-context'
 import { api, errorMessage } from '../api'
 import { ContainerForm, displayDate, KeyRequired, LoadError, Loading, StatusLabel, useEntryActions } from '../components/admin'
+import { GroupImageUpload } from '../components/GroupImageUpload'
 import { useRemote } from '../remote'
 import type { Container } from '../types'
 
@@ -94,9 +95,7 @@ export function ContainerList() {
               <span className={item.has_qr_image ? 'uploaded' : 'muted'}>
                 {item.has_qr_image ? '已上传' : '未上传'}
               </span>
-              <Link to={`containers/${item.id}#group-qr`}>
-                {item.has_qr_image ? '替换群二维码' : '上传群二维码'}
-              </Link>
+              <GroupImageUpload item={item} apiKey={apiKey} inList onSaved={list.reload} />
             </div>
             <time className="record-date" dateTime={item.qr_updated_at ?? undefined}>{displayDate(item.qr_updated_at)}</time>
             <div className="row-actions">

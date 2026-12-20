@@ -12,6 +12,7 @@ from PIL import Image
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from backend.app import main
 from backend.app.config import ROOT, Settings
 from backend.app.main import create_app
 
@@ -68,7 +69,8 @@ def test_contract_and_auth(client):
     runtime = client.get("/openapi.json").json()
     assert runtime["servers"].pop(0)["url"] == "/"
     assert runtime == yaml.safe_load((ROOT / "api/openapi.yaml").read_text(encoding="utf-8"))
-    assert client.get("/docs").status_code == 200
+    docs = client.get("/qrcode/docs")
+    assert docs.status_code == 200 and "/openapi.json" in docs.text
     for path, operations in runtime["paths"].items():
         if path.startswith(PUBLIC):
             assert operations["get"]["security"] == []
@@ -81,6 +83,36 @@ def test_contract_and_auth(client):
                 assert response.headers["WWW-Authenticate"] == 'ApiKey realm="management"'
     assert_error(client.get("/api/v1/missing"), 404, "NOT_FOUND")
     assert_error(client.get(f"{PUBLIC}/not-a-code"), 404, "NOT_FOUND")
+
+
+def test_frontend_routes(settings, monkeypatch, tmp_path):
+    dist = tmp_path / "dist"
+    assets = dist / "assets"
+    assets.mkdir(parents=True)
+    (dist / "index.html").write_text('<div id="root"></div>', encoding="utf-8")
+    (assets / "index.js").write_text("export {};", encoding="utf-8")
+    monkeypatch.setattr(main, "DIST", dist)
+
+    with TestClient(create_app(settings)) as client:
+        item = make_container(client)
+        group = f"/qrcode/g/{item['code']}"
+        for path in ("/", "/qrcode", "/qrcode/"):
+            response = client.get(path, follow_redirects=False)
+            assert response.status_code == 307
+            assert response.headers["Location"] == "/qrcode/admin"
+        for path in ("/admin", f"/admin/containers/{item['id']}", "/docs"):
+            response = client.get(path, follow_redirects=False)
+            assert response.status_code == 307
+            assert response.headers["Location"] == f"/qrcode{path}"
+        for path in ("/qrcode/admin", f"/qrcode/admin/containers/{item['id']}", group):
+            response = client.get(path)
+            assert response.status_code == 200
+            assert response.text == '<div id="root"></div>'
+        assert client.get("/qrcode/g/not-a-code").status_code == 404
+        assert client.get("/qrcode/assets/index.js").text == "export {};"
+        response = client.get(f"/g/{item['code']}", follow_redirects=False)
+        assert response.status_code == 307
+        assert response.headers["Location"] == group
 
 
 def test_missing_configuration(tmp_path, monkeypatch):
@@ -99,7 +131,7 @@ def test_crud_entry_and_validation(client):
     first, second = make_container(client), make_container(client)
     assert first["name"] == first["title"] == "机器人交流群"
     assert first["id"] != second["id"] and first["code"] != second["code"]
-    assert first["public_url"] == f"{BASE}/g/{first['code']}"
+    assert first["public_url"] == f"{BASE}/qrcode/g/{first['code']}"
     page = client.get(ADMIN, headers=KEY, params={"page_size": 1}).json()
     validate_schema(page, "ContainerPage")
     assert page == {"items": [second], "page": 1, "page_size": 1, "total": 2}
